@@ -8,17 +8,26 @@ BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env")
 
 
+def normalize_database_url(value: str) -> str:
+    """Use the psycopg2 driver bundled in the production container."""
+
+    for prefix in ("postgres://", "postgresql://", "postgresql+psycopg://"):
+        if value.startswith(prefix):
+            return value.replace(prefix, "postgresql+psycopg2://", 1)
+    return value
+
+
 def database_url() -> str:
     value = os.getenv("DATABASE_URL")
     if value:
-        return value.replace("postgres://", "postgresql://", 1)
-    return "postgresql://{user}:{password}@{host}:{port}/{name}".format(
+        return normalize_database_url(value)
+    return normalize_database_url("postgresql://{user}:{password}@{host}:{port}/{name}".format(
         user=os.getenv("DB_USER", "postgres"),
         password=os.getenv("DB_PASSWORD", "postgres"),
         host=os.getenv("DB_HOST", "localhost"),
         port=os.getenv("DB_PORT", "5432"),
         name=os.getenv("DB_NAME", "superstore_portal"),
-    )
+    ))
 
 
 class Config:

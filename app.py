@@ -7,19 +7,33 @@ from flask import Flask, jsonify, redirect, render_template, request, session, u
 from sqlalchemy import text
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from config import Config
+from config import Config, normalize_database_url
 from models import LoginLog, SuperstoreOrder, User, db
 
 
 def create_app():
     app = Flask(__name__)
     app.config.from_object(Config)
+    app.config["SQLALCHEMY_DATABASE_URI"] = normalize_database_url(
+        app.config["SQLALCHEMY_DATABASE_URI"]
+    )
     db.init_app(app)
     with app.app_context():
-        db.create_all()
-        if not db.session.query(SuperstoreOrder.row_id).first() and Path(Config.DATA_FILE).exists():
-            from seed_db import seed_superstore
-            seed_superstore(app)
+        # Gunicorn starts multiple workers simultaneously. Serialize schema/data
+        # initialization so concurrent workers cannot race on PostgreSQL sequences.
+        lock_connection = None
+        try:
+            if db.engine.dialect.name == "postgresql":
+                lock_connection = db.engine.connect()
+                lock_connection.execute(text("SELECT pg_advisory_lock(:lock_key)"), {"lock_key": 861204})
+            db.create_all()
+            if not db.session.query(SuperstoreOrder.row_id).first() and Path(Config.DATA_FILE).exists():
+                from seed_db import seed_superstore
+                seed_superstore(app, create_schema=False)
+        finally:
+            if lock_connection is not None:
+                lock_connection.execute(text("SELECT pg_advisory_unlock(:lock_key)"), {"lock_key": 861204})
+                lock_connection.close()
 
     def current_user():
         user_id = session.get("user_id")
@@ -116,6 +130,7 @@ def create_app():
             if args.get(key):
                 values = args.get(key).split(",")
                 frame = frame[frame[col].astype(str).isin(values)]
+        def money(value): return round(float(value or 0), 2)
         def grouped(group, value="sales"):
             result = frame.groupby(group, dropna=False)[["sales", "profit"]].sum().reset_index()
             records = result.to_dict(orient="records")
@@ -126,7 +141,6 @@ def create_app():
                     if key in {"sales", "profit"}:
                         record[key] = money(record[key])
             return records
-        def money(value): return round(float(value or 0), 2)
         total_sales = frame.sales.sum(); total_profit = frame.profit.sum()
         summary = {"sales": money(total_sales), "profit": money(total_profit), "margin": round(float(total_profit / total_sales * 100) if total_sales else 0, 2), "orders": int(frame.order_id.nunique()), "customers": int(frame.customer_id.nunique())}
         frame["period"] = frame.order_date.dt.to_period("M").astype(str)

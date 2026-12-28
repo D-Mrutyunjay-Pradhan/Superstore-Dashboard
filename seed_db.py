@@ -17,9 +17,10 @@ CSV_COLUMNS = {
 }
 
 
-def seed_superstore(app):
+def seed_superstore(app, create_schema=True):
     with app.app_context():
-        db.create_all()
+        if create_schema:
+            db.create_all()
         if db.session.query(SuperstoreOrder.row_id).first():
             return False
         # The supplied Power BI export contains a few Windows-1252 punctuation bytes.
