@@ -1,14 +1,17 @@
+
 databases:
   - name: superstore-db
     databaseName: superstore_portal
     user: superstore_app
     plan: free
+
 services:
   - type: web
     name: superstore-online
     runtime: docker
     plan: free
     dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
     envVars:
       - key: DATABASE_URL
         fromDatabase:
@@ -18,3 +21,5 @@ services:
         generateValue: true
       - key: SESSION_COOKIE_SECURE
         value: "true"
+      - key: PORT
+        value: "10000"
