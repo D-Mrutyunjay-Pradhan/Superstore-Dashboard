@@ -1,0 +1,7 @@
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+# Compact route handlers keep the application entry point readable; CI still
+# checks imports, undefined names, and the remaining default rule set.
+ignore = ["E702"]
