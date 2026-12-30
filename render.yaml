@@ -1,25 +1,94 @@
-
+# PAID: three independent web services and Postgres instances. Review prices before applying.
+# Top-level resources avoid the Hobby plan per-project environment limit.
 databases:
-  - name: superstore-db
-    databaseName: superstore_portal
-    user: superstore_app
-    plan: free
-
+- name: superstore-dev-db
+  databaseName: superstore_dev
+  user: superstore_dev_app
+  plan: 0.1c-256mb
+  region: singapore
+  postgresMajorVersion: '16'
+  ipAllowList: []
+  diskSizeGB: 1
+- name: superstore-stage-db
+  databaseName: superstore_stage
+  user: superstore_stage_app
+  plan: 0.1c-256mb
+  region: singapore
+  postgresMajorVersion: '16'
+  ipAllowList: []
+  diskSizeGB: 1
+- name: superstore-prod-db
+  databaseName: superstore_prod
+  user: superstore_prod_app
+  plan: 0.1c-256mb
+  region: singapore
+  postgresMajorVersion: '16'
+  ipAllowList: []
+  diskSizeGB: 1
 services:
-  - type: web
-    name: superstore-online
-    runtime: docker
-    plan: free
-    dockerfilePath: ./Dockerfile
-    healthCheckPath: /health
-    envVars:
-      - key: DATABASE_URL
-        fromDatabase:
-          name: superstore-db
-          property: connectionString
-      - key: FLASK_SECRET_KEY
-        generateValue: true
-      - key: SESSION_COOKIE_SECURE
-        value: "true"
-      - key: PORT
-        value: "10000"
+- type: web
+  name: superstore-dev
+  runtime: docker
+  branch: dev
+  plan: 0.5c-512mb
+  region: singapore
+  dockerfilePath: ./Dockerfile
+  healthCheckPath: /health
+  autoDeployTrigger: 'off'
+  envVars:
+  - key: APP_ENV
+    value: dev
+  - key: DATABASE_URL
+    fromDatabase:
+      name: superstore-dev-db
+      property: connectionString
+  - key: FLASK_SECRET_KEY
+    generateValue: true
+  - key: SESSION_COOKIE_SECURE
+    value: 'true'
+  - key: WEB_CONCURRENCY
+    value: '1'
+- type: web
+  name: superstore-stage
+  runtime: docker
+  branch: stage
+  plan: 0.5c-512mb
+  region: singapore
+  dockerfilePath: ./Dockerfile
+  healthCheckPath: /health
+  autoDeployTrigger: 'off'
+  envVars:
+  - key: APP_ENV
+    value: stage
+  - key: DATABASE_URL
+    fromDatabase:
+      name: superstore-stage-db
+      property: connectionString
+  - key: FLASK_SECRET_KEY
+    generateValue: true
+  - key: SESSION_COOKIE_SECURE
+    value: 'true'
+  - key: WEB_CONCURRENCY
+    value: '1'
+- type: web
+  name: superstore-prod
+  runtime: docker
+  branch: main
+  plan: 0.5c-512mb
+  region: singapore
+  dockerfilePath: ./Dockerfile
+  healthCheckPath: /health
+  autoDeployTrigger: 'off'
+  envVars:
+  - key: APP_ENV
+    value: prod
+  - key: DATABASE_URL
+    fromDatabase:
+      name: superstore-prod-db
+      property: connectionString
+  - key: FLASK_SECRET_KEY
+    generateValue: true
+  - key: SESSION_COOKIE_SECURE
+    value: 'true'
+  - key: WEB_CONCURRENCY
+    value: '1'

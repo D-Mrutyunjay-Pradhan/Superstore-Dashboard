@@ -1,22 +1,23 @@
 """Production Flask application: session auth plus a server-backed analytics API."""
+import hmac
+import secrets
 from functools import wraps
 from pathlib import Path
 
 import pandas as pd
-from flask import Flask, jsonify, redirect, render_template, request, session, url_for
+from flask import Flask, abort, jsonify, redirect, render_template, request, session, url_for
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from config import Config, normalize_database_url
+from config import Config, runtime_config
 from models import LoginLog, SuperstoreOrder, User, db
 
 
 def create_app():
     app = Flask(__name__)
     app.config.from_object(Config)
-    app.config["SQLALCHEMY_DATABASE_URI"] = normalize_database_url(
-        app.config["SQLALCHEMY_DATABASE_URI"]
-    )
+    app.config.update(runtime_config())
     db.init_app(app)
     with app.app_context():
         # Gunicorn starts multiple workers simultaneously. Serialize schema/data
@@ -47,9 +48,22 @@ def create_app():
             return view(*args, **kwargs)
         return wrapped
 
+    def csrf_token():
+        if "_csrf_token" not in session:
+            session["_csrf_token"] = secrets.token_urlsafe(32)
+        return session["_csrf_token"]
+
+    @app.before_request
+    def verify_csrf():
+        if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+            expected = session.get("_csrf_token", "")
+            supplied = request.form.get("csrf_token", "")
+            if not expected or not hmac.compare_digest(expected.encode(), supplied.encode()):
+                abort(400, description="Invalid or missing CSRF token. Refresh the form.")
+
     @app.context_processor
     def inject_user():
-        return {"current_user": current_user()}
+        return {"current_user": current_user(), "csrf_token": csrf_token}
 
     @app.get("/")
     def home():
@@ -62,7 +76,7 @@ def create_app():
         error = None
         if request.method == "POST":
             identity = request.form.get("identity", "").strip().lower()
-            user = User.query.filter((User.email == identity)).first()
+            user = User.query.filter(User.email == identity).first()
             if user and user.is_active and check_password_hash(user.password_hash, request.form.get("password", "")):
                 session.clear(); session["user_id"] = user.id; session.permanent = True
                 db.session.add(LoginLog(user_id=user.id, ip_address=request.remote_addr, status="success")); db.session.commit()
@@ -78,10 +92,10 @@ def create_app():
         if request.method == "POST":
             name = request.form.get("full_name", "").strip(); email = request.form.get("email", "").strip().lower()
             password = request.form.get("password", ""); confirm = request.form.get("confirm_password", "")
-            if len(name) < 2 or "@" not in email:
+            if not 2 <= len(name) <= 100 or "@" not in email or len(email) > 150:
                 error = "Enter a valid name and email address."
-            elif len(password) < 8 or not any(c.isalpha() for c in password) or not any(c.isdigit() for c in password):
-                error = "Password must be at least 8 characters and contain a letter and a number."
+            elif not 8 <= len(password) <= 128 or not any(c.isalpha() for c in password) or not any(c.isdigit() for c in password):
+                error = "Password must be 8–128 characters and contain a letter and a number."
             elif password != confirm:
                 error = "Passwords do not match."
             elif User.query.filter_by(email=email).first():
@@ -110,8 +124,8 @@ def create_app():
     def health():
         try:
             db.session.execute(text("SELECT 1"))
-            return jsonify(status="ok", database="reachable")
-        except Exception:
+            return jsonify(status="ok", database="reachable", environment=app.config["APP_ENV"])
+        except SQLAlchemyError:
             db.session.rollback(); return jsonify(status="degraded", database="unreachable"), 503
 
     @app.get("/api/analytics")

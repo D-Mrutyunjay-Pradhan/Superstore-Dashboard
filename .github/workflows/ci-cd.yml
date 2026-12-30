@@ -1,48 +1,113 @@
 name: CI/CD
+
 on:
   push:
-    branches: [main]
+    branches: [dev, stage, main]
   pull_request:
-    branches: [main]
+    branches: [dev, stage, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
 jobs:
-  test-lint:
+  promotion:
+    name: Promotion policy
     runs-on: ubuntu-latest
+    steps:
+      - name: Check release branch order
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.base_ref }}
+          HEAD: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ "$EVENT" = "pull_request" ]; then
+            if [ "$BASE" = "stage" ] && { [ "$HEAD" != "dev" ] || [ "$HEAD_REPO" != "$REPO" ]; }; then
+              echo "Promote via a pull request from this repository's dev branch to stage."
+              exit 1
+            fi
+            if [ "$BASE" = "main" ] && { [ "$HEAD" != "stage" ] || [ "$HEAD_REPO" != "$REPO" ]; }; then
+              echo "Promote via a pull request from this repository's stage branch to main."
+              exit 1
+            fi
+          fi
+  test-lint:
+    name: Test and lint (PostgreSQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
     services:
       postgres:
-        image: postgres:16
+        image: postgres:16-alpine
         env:
           POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: superstore_portal
+          POSTGRES_DB: superstore_test
         ports: ["5432:5432"]
         options: >-
-          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+          --health-cmd "pg_isready -U postgres -d superstore_test" --health-interval 5s --health-timeout 5s --health-retries 20
     env:
-      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/superstore_portal
-      FLASK_SECRET_KEY: ci-only-secret
+      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/superstore_test
+      FLASK_SECRET_KEY: ci-test-only
+      APP_ENV: test
+      SESSION_COOKIE_SECURE: "false"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
-        with: {python-version: '3.12'}
-      - run: pip install -r requirements.txt
-      - run: ruff check .
-      - run: pytest -q
-  image:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: test-lint
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - run: python -m ruff check .
+      - run: python -m pytest -q
+
+  docker-smoke:
+    name: Build and smoke-test Docker
     runs-on: ubuntu-latest
-    permissions: {contents: read, packages: write}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: docker/login-action@v3
+      - name: Build and start application and PostgreSQL
+        run: docker compose up --build --wait --wait-timeout 180
+      - name: Exercise container endpoints
+        run: |
+          curl --fail --silent --show-error http://127.0.0.1:5000/health
+          curl --fail --silent --show-error -o /dev/null http://127.0.0.1:5000/login
+          test "$(curl --silent -o /dev/null -w '%{http_code}' http://127.0.0.1:5000/api/analytics)" = "401"
+      - name: Container logs on failure
+        if: failure()
+        run: docker compose logs --no-color
+      - name: Clean up CI containers and temporary database
+        if: always()
+        run: docker compose down --volumes --remove-orphans
+
+  deploy:
+    name: Deploy to Render
+    needs: [promotion, test-lint, docker-smoke]
+    if: >-
+      github.event_name != 'pull_request' &&
+      ((github.ref == 'refs/heads/dev' && vars.DEPLOY_DEV == 'true') ||
+       (github.ref == 'refs/heads/stage' && vars.DEPLOY_STAGE == 'true') ||
+       (github.ref == 'refs/heads/main' && vars.DEPLOY_PROD == 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: ${{ github.ref_name == 'main' && 'prod' || github.ref_name }}
+      url: ${{ steps.render.outputs.url }}
+    concurrency:
+      group: render-${{ github.ref_name }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@v6
-        with:
-          context: .
-          push: true
-          tags: ghcr.io/${{ github.repository }}:latest
-      - name: Optional Render deploy hook
-        if: ${{ secrets.RENDER_DEPLOY_HOOK != '' }}
-        run: curl --fail --silent --show-error -X POST "${{ secrets.RENDER_DEPLOY_HOOK }}"
+          persist-credentials: false
+      - name: Deploy exact tested commit and verify health
+        id: render
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          RENDER_SERVICE_ID: ${{ vars.RENDER_SERVICE_ID }}
+          RENDER_APP_URL: ${{ vars.RENDER_APP_URL }}
+          TARGET_ENV: ${{ github.ref_name == 'main' && 'prod' || github.ref_name }}
+        run: |
+          python3 scripts/deploy_render.py
+          printf "url=%s\n" "$RENDER_APP_URL" >> "$GITHUB_OUTPUT"
